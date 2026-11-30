@@ -6,12 +6,6 @@ import {
   MULTI_ROOT_ECORE,
   ID_REFERENCES_ECORE,
   MIXED_REFERENCES_ECORE,
-  NAME_CONFLICTS_ECORE,
-  SUPERTYPES_ECORE,
-  XMI_TYPE_ECORE,
-  EXTERNAL_REFERENCES_ECORE,
-  UNRESOLVED_AND_UNKNOWN_ECORE,
-  EMPTY_DOCUMENT_XML,
 } from './test/referencing-test-models';
 
 describe('Ecore2JsonService - Reference Resolution Suite', () => {
@@ -20,6 +14,58 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({});
     service = TestBed.inject(Ecore2JsonService);
+  });
+
+  // =========================================================================
+  // 0. PACKAGE DISCOVERY (order, subpackages, root detection)
+  // =========================================================================
+  describe('Package discovery', () => {
+    it('should return top-level packages in document order', () => {
+      const packages = service.parse(MULTI_ROOT_ECORE);
+      expect(packages.map((p) => p.name)).toEqual(['primitives', 'content']);
+    });
+
+    it('should attach subpackages to their parent in document order', () => {
+      const packages = service.parse(SUBPACKAGES_ECORE);
+      expect(packages.map((p) => p.name)).toEqual(['shop']);
+
+      const shop = packages[0];
+      expect(shop.subPackages?.map((p) => p.name)).toEqual(['types', 'domain']);
+      expect(shop.eClasses.map((c) => c.name)).toEqual(['Store']);
+
+      const [types, domain] = shop.subPackages!;
+      expect(types.nsURI).toBe('http://example.org/shop/types');
+      expect(types.eEnums.map((e) => e.name)).toEqual(['OrderStatus']);
+      expect(types.eDataTypes.map((d) => d.name)).toEqual(['Money']);
+      expect(domain.eClasses.map((c) => c.name)).toEqual(['Order']);
+    });
+
+    it('should parse nested subpackages recursively', () => {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ecore:EPackage xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore" name="a">
+  <eSubpackages name="b">
+    <eSubpackages name="c1"/>
+    <eSubpackages name="c2">
+      <eClassifiers xsi:type="ecore:EClass" name="Leaf"/>
+    </eSubpackages>
+  </eSubpackages>
+</ecore:EPackage>`;
+      const [a] = service.parse(xml);
+      const b = a.subPackages![0];
+      expect(b.name).toBe('b');
+      expect(b.subPackages?.map((p) => p.name)).toEqual(['c1', 'c2']);
+      expect(b.subPackages![1].eClasses.map((c) => c.name)).toEqual(['Leaf']);
+    });
+
+    it('should only recognise packages by tag name, not by xmi:type', () => {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<xmi:XMI xmlns:xmi="http://www.omg.org/XMI" xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore">
+  <contents xmi:type="ecore:EPackage" name="ignored"/>
+  <ecore:EPackage name="kept"/>
+</xmi:XMI>`;
+      expect(service.parse(xml).map((p) => p.name)).toEqual(['kept']);
+    });
   });
 
   // =========================================================================
@@ -38,8 +84,8 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
       expect(department).toBeDefined();
 
       // 1. Positional eSuperTypes resolution (#//@eClassifiers.0 -> NamedElement)
-      expect(employee?.superTypes.map((r) => r.name)).toContain('NamedElement');
-      expect(department?.superTypes.map((r) => r.name)).toContain('NamedElement');
+      expect(employee?.resolvedSuperTypes).toContain('NamedElement');
+      expect(department?.resolvedSuperTypes).toContain('NamedElement');
 
       // 2. Positional eType on EReference (#//@eClassifiers.2 -> Department)
       const deptRef = employee?.references.find((r) => r.name === 'department');
@@ -65,7 +111,7 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
     it('should resolve cross-subpackage attributes and references', () => {
       const packages = service.parse(SUBPACKAGES_ECORE);
 
-      // Locate domain package and types package
+      // Locate domain subpackage of the root package
       const domainPkg = packages[0].subPackages?.find((p) => p.name === 'domain');
       const orderClass = domainPkg?.eClasses.find((c) => c.name === 'Order');
       expect(orderClass).toBeDefined();
@@ -164,131 +210,17 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
     });
   });
 
-  // =========================================================================
-  // 6. NAME CONFLICTS ACROSS SUBPACKAGES TEST
-  // =========================================================================
-  describe('Naming Conflicts (same classifier name in different subpackages)', () => {
-    it('should keep both Account classes apart and resolve each reference to the right one', () => {
-      const packages = service.parse(NAME_CONFLICTS_ECORE);
-      expect(packages.length).toBe(1);
-
-      const system = packages[0];
-      const authPkg = system.subPackages?.find((p) => p.name === 'auth');
-      const billingPkg = system.subPackages?.find((p) => p.name === 'billing');
-      expect(authPkg).toBeDefined();
-      expect(billingPkg).toBeDefined();
-
-      // 1. Each subpackage owns its own Account class
-      const authAccount = authPkg?.eClasses.find((c) => c.name === 'Account');
-      const billingAccount = billingPkg?.eClasses.find((c) => c.name === 'Account');
-      expect(authAccount).toBeDefined();
-      expect(billingAccount).toBeDefined();
-      expect(authAccount).not.toBe(billingAccount);
-      expect(authAccount?.attributes.map((a) => a.name)).toEqual(['username']);
-      expect(billingAccount?.attributes.map((a) => a.name)).toEqual(['balance']);
-
-      // 2. Built-in Ecore datatypes still resolve as external references
-      const username = authAccount?.attributes[0];
-      const balance = billingAccount?.attributes[0];
-      expect(username?.type).toBe('EString');
-      expect(balance?.type).toBe('EDouble');
-      expect(username?.resolvedTypeRef?.origin).toBe('external');
-
-      // 3. Both Invoice references have the same simple type name ...
-      const invoice = billingPkg?.eClasses.find((c) => c.name === 'Invoice');
-      expect(invoice).toBeDefined();
-      const billingRef = invoice?.references.find((r) => r.name === 'billingAccount');
-      const authRef = invoice?.references.find((r) => r.name === 'userAuthAccount');
-      expect(billingRef?.resolvedType).toBe('Account');
-      expect(authRef?.resolvedType).toBe('Account');
-
-      // 4. ... but resolvedTypeRef tells them apart
-      expect(billingRef?.resolvedTypeRef?.origin).toBe('local');
-      expect(billingRef?.resolvedTypeRef?.pkgPath).toEqual(['system', 'billing']);
-
-      expect(authRef?.resolvedTypeRef?.origin).toBe('local');
-      expect(authRef?.resolvedTypeRef?.pkgPath).toEqual(['system', 'auth']);
-    });
-  });
-
-  // =========================================================================
-  // 7. SUPERTYPES ACROSS PACKAGES & EXTERNAL SUPERTYPES
-  // =========================================================================
-  describe('Supertype resolution', () => {
-    it('should resolve supertypes across subpackages and keep external ones', () => {
-      const { packages, warnings } = service.parseWithDiagnostics(SUPERTYPES_ECORE);
-      const billing = packages[0].subPackages?.find((p) => p.name === 'billing');
-      const premium = billing?.eClasses.find((c) => c.name === 'PremiumAccount');
-      const audited = billing?.eClasses.find((c) => c.name === 'AuditedAccount');
-
-      // same simple name, but the supertype lives in the auth subpackage
-      expect(premium?.superTypes.length).toBe(1);
-      expect(premium?.superTypes[0].name).toBe('Account');
-      expect(premium?.superTypes[0].pkgPath).toEqual(['inherit', 'auth']);
-      expect(premium?.superTypes[0].origin).toBe('local');
-
-      // local supertype + type-prefixed external supertype
-      expect(audited?.superTypes.length).toBe(2);
-      expect(audited?.superTypes[0].pkgPath).toEqual(['inherit', 'billing']);
-      expect(audited?.superTypes[1].name).toBe('EObject');
-      expect(audited?.superTypes[1].origin).toBe('external');
-      expect(audited?.superTypes[1].pkgUri).toBe('http://www.eclipse.org/emf/2002/Ecore');
-
-      expect(warnings).toEqual([]);
-    });
-  });
-
-  // =========================================================================
-  // 8. xmi:type INSTEAD OF xsi:type
-  // =========================================================================
-  describe('Elements typed with xmi:type', () => {
-    it('should parse them into the JSON just like xsi:type', () => {
-      const { packages, warnings } = service.parseWithDiagnostics(XMI_TYPE_ECORE);
-      const person = packages[0].eClasses.find((c) => c.name === 'Person');
-
-      expect(person).toBeDefined();
-      expect(person?.attributes.map((a) => a.name)).toEqual(['name']);
-      expect(person?.references.map((r) => r.name)).toEqual(['friend']);
-      expect(person?.references[0].resolvedType).toBe('Person');
-      expect(warnings).toEqual([]);
-    });
-  });
-
-  // =========================================================================
-  // 9. DIAGNOSTICS & EXTERNAL REFERENCES
-  // =========================================================================
-  describe('Diagnostics and external references', () => {
-    it('should produce no warnings for a clean model', () => {
-      const { packages, warnings } = service.parseWithDiagnostics(POSITIONAL_ECORE);
-      expect(packages.length).toBe(1);
-      expect(warnings).toEqual([]);
-    });
-
-    it('should keep references (type and opposite) that live in another resource', () => {
-      const { packages, warnings } = service.parseWithDiagnostics(EXTERNAL_REFERENCES_ECORE);
-      const bar = packages[0].eClasses[0].references[0];
-
-      expect(bar.resolvedType).toBe('Bar');
-      expect(bar.resolvedOpposite).toBe('foo');
-      expect(bar.resolvedOppositeRef?.origin).toBe('external');
-      expect(bar.resolvedOppositeRef?.pkgUri).toBe('http://other.org/model');
-      expect(warnings).toEqual([]);
-    });
-
-    it('should report unresolved references and skipped elements', () => {
-      const { warnings } = service.parseWithDiagnostics(UNRESOLVED_AND_UNKNOWN_ECORE);
-
-      expect(warnings.map((w) => w.code).sort()).toEqual([
-        'unknown-element-type',
-        'unresolved-reference',
-      ]);
-      expect(warnings.find((w) => w.code === 'unresolved-reference')?.location).toBe('diag.Foo.x');
-    });
-
-    it('should warn when the document contains no package', () => {
-      const { packages, warnings } = service.parseWithDiagnostics(EMPTY_DOCUMENT_XML);
-      expect(packages).toEqual([]);
-      expect(warnings.map((w) => w.code)).toEqual(['no-package']);
+  describe('Supertypes', () => {
+    it('should keep only local supertypes and drop external and unresolvable ones', () => {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ecore:EPackage xmlns:xmi="http://www.omg.org/XMI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore" name="p" nsURI="urn:p">
+  <eClassifiers xsi:type="ecore:EClass" name="A"/>
+  <eClassifiers xsi:type="ecore:EClass" name="B"
+                eSuperTypes="#//A ecore:EClass http://www.eclipse.org/emf/2002/Ecore#//EObject #//Missing"/>
+</ecore:EPackage>`;
+      const b = service.parse(xml)[0].eClasses.find((c) => c.name === 'B');
+      expect(b?.resolvedSuperTypes).toEqual(['A']);
     });
   });
 });

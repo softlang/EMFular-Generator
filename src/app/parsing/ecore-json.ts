@@ -1,5 +1,3 @@
-import { ClassifierRef, FeatureRef, ParseWarning } from './symbol-table';
-
 export interface EPackageJson {
   name: string;
   pascalizedName: string;
@@ -13,43 +11,33 @@ export interface EPackageJson {
 
 export interface EClassifierJson {
   name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
 }
 
 export interface EClassJson extends EClassifierJson {
-  kind: 'EClass';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EClass";
 
   abstract: boolean;
   interfaceLike?: boolean;
-  superTypes: ClassifierRef[];
+  resolvedSuperTypes: string[];  // clean class names
   attributes: EAttributeJson[];
   references: EReferenceJson[];
 }
 
 export interface EAttributeJson {
-  kind: 'EAttribute';
+  kind: "EAttribute";
   name: string;
   type: string;
-  resolvedTypeRef?: ClassifierRef;
   lowerBound: number;
   upperBound: number;
   defaultValueLiteral?: string;
 }
 
 export interface EReferenceJson {
-  kind: 'EReference';
+  kind: "EReference";
 
   // identity
   name: string;
-  type: string;
   resolvedType: string;
-  resolvedTypeRef?: ClassifierRef;
 
   // cardinality
   lowerBound: number;
@@ -61,33 +49,20 @@ export interface EReferenceJson {
   transient?: boolean;
   volatile?: boolean;
   changeable?: boolean;
-  opposite?: string; // name of opposite reference, if any
   resolvedOpposite?: string;
-  resolvedOppositeRef?: FeatureRef;
   isTreeParent?: boolean; //detects opposites of trees
 }
 
+
 export interface EEnumJson extends EClassifierJson {
-  kind: 'EEnum';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EEnum";
 
   literals: string[];
 }
 
 export interface EDataTypeJson extends EClassifierJson {
-  kind: 'EDataType';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EDataType";
 
   instanceTypeName: string;
 }
 
-export interface ParseResult {
-  packages: EPackageJson[];
-  warnings: ParseWarning[];
-}
