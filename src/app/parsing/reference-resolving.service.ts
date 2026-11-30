@@ -1,5 +1,18 @@
 import { Injectable } from '@angular/core';
-import { ResolvedRef } from './ecore-json';
+
+/**
+ * Outcome of resolving one reference. `name` is always set, so callers that
+ * only need a type name can use it directly; `origin` tells them how much to
+ * trust it.
+ *  - local:      target found in this document (`name` is its name attribute)
+ *  - external:   target lives in another resource and is not followed
+ *                (`name` is the last segment of the fragment)
+ *  - unresolved: no target found (`name` is the last segment of the raw string)
+ */
+export type ResolvedRef =
+  | { origin: 'local'; name: string; element: Element; pkgUri?: string }
+  | { origin: 'external'; name: string; resourceUri: string }
+  | { origin: 'unresolved'; name: string };
 
 @Injectable({
   providedIn: 'root',
@@ -41,43 +54,22 @@ export class DocumentReferenceResolver {
     }
   }
 
-  /** Resolves a single reference to the target's name and owning package. */
-  resolve(raw: string): ResolvedRef | undefined {
+  /** Resolves a single reference. Never fails; check `origin` instead. */
+  resolve(raw: string): ResolvedRef {
     const { uri, fragment } = this.split(raw);
     if (uri) {
-      return { name: this.lastSegment(fragment), pkgUri: uri };
+      return { origin: 'external', name: this.lastSegment(fragment), resourceUri: uri };
     }
-    const target = this.findElement(fragment);
-    if (!target) {
-      return undefined;
+    const element = this.findElement(fragment);
+    if (!element) {
+      return { origin: 'unresolved', name: this.lastSegment(raw) };
     }
     return {
-      name: target.getAttribute('name') ?? '',
-      pkgUri: this.owningPackage(target)?.getAttribute('nsURI') ?? undefined,
+      origin: 'local',
+      name: element.getAttribute('name') ?? '',
+      element,
+      pkgUri: this.owningPackage(element)?.getAttribute('nsURI') ?? undefined,
     };
-  }
-
-  /** Like resolve, but falls back to the last segment of the raw reference. */
-  resolveName(raw: string): string {
-    return this.resolve(raw)?.name ?? this.lastSegment(raw);
-  }
-
-  /**
-   * Resolves a multi-valued reference attribute such as eSuperTypes to the
-   * names of its targets. Only targets defined in this document are returned;
-   * references into other resources and unresolvable references are dropped.
-   */
-  resolveAllNames(raw: string): string[] {
-    return this.splitReferences(raw)
-      .map(ref => this.resolveElement(ref))
-      .filter((el): el is Element => !!el)
-      .map(el => el.getAttribute('name') ?? '');
-  }
-
-  /** Returns the referenced element if it lives in this document. */
-  resolveElement(raw: string): Element | undefined {
-    const { uri, fragment } = this.split(raw);
-    return uri ? undefined : this.findElement(fragment);
   }
 
   /**

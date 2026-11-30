@@ -20,7 +20,7 @@ export class Classifier2JsonService {
       name: el.getAttribute('name') ?? '',
       abstract: el.getAttribute('abstract') === 'true',
       interfaceLike: el.getAttribute('interface') === 'true',
-      resolvedSuperTypes: resolver.resolveAllNames(el.getAttribute('eSuperTypes') ?? ''),
+      resolvedSuperTypes: this.localSuperTypes(el, resolver),
       attributes: [],
       references: [],
     };
@@ -38,6 +38,18 @@ export class Classifier2JsonService {
       }
     }
     return cls;
+  }
+
+  /**
+   * Only supertypes defined in this document are kept; the generator needs a
+   * generated class for every supertype. External ones (e.g. EObject) and
+   * unresolvable ones are dropped.
+   */
+  private localSuperTypes(el: Element, resolver: DocumentReferenceResolver): string[] {
+    return resolver.splitReferences(el.getAttribute('eSuperTypes') ?? '')
+      .map(ref => resolver.resolve(ref))
+      .filter(ref => ref.origin === 'local')
+      .map(ref => ref.name);
   }
 
   parseEEnum(el: Element): EEnumJson {

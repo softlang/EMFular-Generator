@@ -11,7 +11,7 @@ export class Attribute2JsonService {
     const res: EAttributeJson =  {
       kind: 'EAttribute',
       name: el.getAttribute('name') ?? '',
-      type: resolver.resolveName(el.getAttribute('eType') ?? ''),
+      type: resolver.resolve(el.getAttribute('eType') ?? '').name,
       lowerBound: Number(el.getAttribute('lowerBound') ?? '0'),
       upperBound: Number(el.getAttribute('upperBound') ?? '1'),
     };

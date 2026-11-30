@@ -23,21 +23,27 @@ describe('ReferenceResolvingService', () => {
     beforeEach(() => resolver = resolverFor(SUBPACKAGES_ECORE));
 
     it('resolves name paths and reports the owning package', () => {
-      expect(resolver.resolve('#//Store')).toEqual({ name: 'Store', pkgUri: 'http://example.org/shop' });
+      expect(resolver.resolve('#//Store'))
+        .toMatchObject({ origin: 'local', name: 'Store', pkgUri: 'http://example.org/shop' });
       expect(resolver.resolve('#//types/OrderStatus'))
-        .toEqual({ name: 'OrderStatus', pkgUri: 'http://example.org/shop/types' });
+        .toMatchObject({ origin: 'local', name: 'OrderStatus', pkgUri: 'http://example.org/shop/types' });
+    });
+
+    it('returns the target element for local references', () => {
+      const ref = resolver.resolve('#//Store');
+      expect(ref.origin === 'local' && ref.element.getAttribute('name')).toBe('Store');
     });
 
     it('resolves positional paths through subpackages', () => {
-      expect(resolver.resolve('#//@eSubpackages.0/@eClassifiers.1')?.name).toBe('Money');
-      expect(resolver.resolve('#//@eSubpackages.1/@eClassifiers.0/@eStructuralFeatures.2')?.name)
+      expect(resolver.resolve('#//@eSubpackages.0/@eClassifiers.1').name).toBe('Money');
+      expect(resolver.resolve('#//@eSubpackages.1/@eClassifiers.0/@eStructuralFeatures.2').name)
         .toBe('store');
     });
 
-    it('returns undefined for unknown targets', () => {
-      expect(resolver.resolve('#//Missing')).toBeUndefined();
-      expect(resolver.resolve('#//@eClassifiers.9')).toBeUndefined();
-      expect(resolver.resolve('_unknown_id')).toBeUndefined();
+    it('marks unknown targets as unresolved and falls back to the last segment', () => {
+      expect(resolver.resolve('#//Missing')).toEqual({ origin: 'unresolved', name: 'Missing' });
+      expect(resolver.resolve('#//@eClassifiers.9')).toEqual({ origin: 'unresolved', name: '@eClassifiers.9' });
+      expect(resolver.resolve('_unknown_id')).toEqual({ origin: 'unresolved', name: '_unknown_id' });
     });
   });
 
@@ -46,13 +52,13 @@ describe('ReferenceResolvingService', () => {
     beforeEach(() => resolver = resolverFor(MULTI_ROOT_ECORE));
 
     it('resolves explicit root indices with and without #', () => {
-      expect(resolver.resolve('/0/URL')?.name).toBe('URL');
-      expect(resolver.resolve('#/0/@eClassifiers.1')?.name).toBe('UUID');
-      expect(resolver.resolve('#/1/WebPage')?.name).toBe('WebPage');
+      expect(resolver.resolve('/0/URL').name).toBe('URL');
+      expect(resolver.resolve('#/0/@eClassifiers.1').name).toBe('UUID');
+      expect(resolver.resolve('#/1/WebPage').name).toBe('WebPage');
     });
 
     it('treats an empty root segment as root 0', () => {
-      expect(resolver.resolve('#//URL')?.name).toBe('URL');
+      expect(resolver.resolve('#//URL').name).toBe('URL');
     });
   });
 
@@ -69,13 +75,13 @@ describe('ReferenceResolvingService', () => {
 
     it('resolves #id and bare ids for any element, not only classifiers', () => {
       const resolver = resolverFor(xml);
-      expect(resolver.resolve('#_named')?.name).toBe('Named');
-      expect(resolver.resolve('_named')?.name).toBe('Named');
-      expect(resolver.resolve('#_ref')?.name).toBe('ref');
+      expect(resolver.resolve('#_named').name).toBe('Named');
+      expect(resolver.resolve('_named').name).toBe('Named');
+      expect(resolver.resolve('#_ref').name).toBe('ref');
     });
 
     it('resolves elements without id by path', () => {
-      expect(resolverFor(xml).resolve('#//NoId')?.name).toBe('NoId');
+      expect(resolverFor(xml).resolve('#//NoId').name).toBe('NoId');
     });
   });
 
@@ -84,19 +90,20 @@ describe('ReferenceResolvingService', () => {
 
     it('keeps the name and resource URI of a type-prefixed reference', () => {
       expect(resolver().resolve('ecore:EDataType http://www.eclipse.org/emf/2002/Ecore#//EString'))
-        .toEqual({ name: 'EString', pkgUri: 'http://www.eclipse.org/emf/2002/Ecore' });
+        .toEqual({ origin: 'external', name: 'EString', resourceUri: 'http://www.eclipse.org/emf/2002/Ecore' });
       expect(resolver().resolve('other.ecore#//Base'))
-        .toEqual({ name: 'Base', pkgUri: 'other.ecore' });
+        .toEqual({ origin: 'external', name: 'Base', resourceUri: 'other.ecore' });
     });
 
-    it('drops external and unresolvable references in resolveAllNames (e.g. eSuperTypes)', () => {
+    it('distinguishes local, external and unresolved entries of a reference list', () => {
       const r = resolverFor('<ecore:EPackage xmlns:ecore="x" name="p"><eClassifiers name="A"/></ecore:EPackage>');
-      expect(r.resolveAllNames('#//A ecore:EClass http://www.eclipse.org/emf/2002/Ecore#//EObject #//Missing'))
-        .toEqual(['A']);
-    });
-
-    it('does not return an element for external references', () => {
-      expect(resolver().resolveElement('other.ecore#//Base')).toBeUndefined();
+      const refs = r.splitReferences('#//A ecore:EClass http://www.eclipse.org/emf/2002/Ecore#//EObject #//Missing')
+        .map(ref => r.resolve(ref));
+      expect(refs.map(ref => [ref.origin, ref.name])).toEqual([
+        ['local', 'A'],
+        ['external', 'EObject'],
+        ['unresolved', 'Missing'],
+      ]);
     });
   });
 

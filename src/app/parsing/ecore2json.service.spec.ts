@@ -209,4 +209,18 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
       expect(booksRef?.isTreeParent).toBeFalsy();
     });
   });
+
+  describe('Supertypes', () => {
+    it('should keep only local supertypes and drop external and unresolvable ones', () => {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ecore:EPackage xmlns:xmi="http://www.omg.org/XMI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore" name="p" nsURI="urn:p">
+  <eClassifiers xsi:type="ecore:EClass" name="A"/>
+  <eClassifiers xsi:type="ecore:EClass" name="B"
+                eSuperTypes="#//A ecore:EClass http://www.eclipse.org/emf/2002/Ecore#//EObject #//Missing"/>
+</ecore:EPackage>`;
+      const b = service.parse(xml)[0].eClasses.find((c) => c.name === 'B');
+      expect(b?.resolvedSuperTypes).toEqual(['A']);
+    });
+  });
 });

@@ -1,8 +1,3 @@
-export interface ResolvedRef {
-  name: string;
-  pkgUri?: string;
-}
-
 export interface EPackageJson {
   name: string;
   pascalizedName: string;

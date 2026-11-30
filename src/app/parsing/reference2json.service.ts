@@ -9,12 +9,14 @@ export class Reference2JsonService {
 
   parseEReference(el: Element, resolver: DocumentReferenceResolver): EReferenceJson {
     const type = el.getAttribute('eType') ?? '';
-    const opposite = el.getAttribute('eOpposite') || undefined;
-    const oppositeEl = opposite ? resolver.resolveElement(opposite) : undefined;
+    const opposite = el.getAttribute('eOpposite');
+    const oppositeRef = opposite ? resolver.resolve(opposite) : undefined;
+    // only a local opposite can be inspected for containment
+    const oppositeEl = oppositeRef?.origin === 'local' ? oppositeRef.element : undefined;
     return {
       kind: 'EReference',
       name: el.getAttribute('name') ?? '',
-      resolvedType: resolver.resolveName(type),
+      resolvedType: resolver.resolve(type).name,
       lowerBound: Number(el.getAttribute('lowerBound') ?? '0'),
       upperBound: Number(el.getAttribute('upperBound') ?? '1'),
 
