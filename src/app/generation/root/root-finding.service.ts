@@ -29,7 +29,7 @@ export class RootFindingService {
     // 2. Precompute immediate subtypes ("children")
     const children = new Map<string, string[]>();
     for (const cls of model.eClasses) {
-      for (const sup of cls.resolvedSuperTypes ?? []) {
+      for (const sup of cls.resolvedSuperTypes) {
         const arr = children.get(sup) ?? [];
         arr.push(cls.name);
         children.set(sup, arr);
