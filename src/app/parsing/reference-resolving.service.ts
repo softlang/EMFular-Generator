@@ -1,18 +1,54 @@
 import { Injectable } from '@angular/core';
+import { TypeKind, TypeRefJson } from './ecore-json';
+import { primitiveTsType } from './primitive-types';
 
 /**
  * Outcome of resolving one reference. `name` is always set, so callers that
  * only need a type name can use it directly; `origin` tells them how much to
  * trust it.
- *  - local:      target found in this document (`name` is its name attribute)
+ *  - local:      target found in this document (`name` is its name attribute,
+ *                `pkgPath` the names of its enclosing packages, outermost first)
  *  - external:   target lives in another resource and is not followed
  *                (`name` is the last segment of the fragment)
  *  - unresolved: no target found (`name` is the last segment of the raw string)
  */
 export type ResolvedRef =
-  | { origin: 'local'; name: string; element: Element; pkgUri?: string }
+  | { origin: 'local'; name: string; element: Element; pkgPath: string[]; pkgUri?: string }
   | { origin: 'external'; name: string; resourceUri: string }
   | { origin: 'unresolved'; name: string };
+
+/** Reduces a resolved reference to what the JSON model exposes to the generator. */
+export function toTypeRef(ref: ResolvedRef): TypeRefJson {
+  const kind = typeKind(ref);
+  switch (ref.origin) {
+    case 'local':
+      return { name: ref.name, kind, pkgPath: ref.pkgPath, pkgUri: ref.pkgUri };
+    case 'external':
+      return { name: ref.name, kind, pkgPath: [], resourceUri: ref.resourceUri };
+    case 'unresolved':
+      return { name: ref.name, kind, pkgPath: [] };
+  }
+}
+
+function typeKind(ref: ResolvedRef): TypeKind {
+  // by name only: models that redefine e.g. EString locally still get the primitive
+  if (primitiveTsType(ref.name)) {
+    return 'primitive';
+  }
+  if (ref.origin !== 'local') {
+    return ref.origin === 'external' ? 'external' : 'unknown';
+  }
+  switch (ref.element.getAttribute('xsi:type')) {
+    case 'ecore:EClass':
+      return ref.element.getAttribute('interface') === 'true' ? 'interface' : 'class';
+    case 'ecore:EEnum':
+      return 'enum';
+    case 'ecore:EDataType':
+      return 'dataType';
+    default:
+      return 'unknown';
+  }
+}
 
 @Injectable({
   providedIn: 'root',
@@ -64,11 +100,13 @@ export class DocumentReferenceResolver {
     if (!element) {
       return { origin: 'unresolved', name: this.lastSegment(raw) };
     }
+    const packages = this.enclosingPackages(element);
     return {
       origin: 'local',
       name: element.getAttribute('name') ?? '',
       element,
-      pkgUri: this.owningPackage(element)?.getAttribute('nsURI') ?? undefined,
+      pkgPath: packages.map(p => p.getAttribute('name') ?? ''),
+      pkgUri: packages.at(-1)?.getAttribute('nsURI') ?? undefined,
     };
   }
 
@@ -135,13 +173,15 @@ export class DocumentReferenceResolver {
     return children.find(c => c.getAttribute('name') === segment);
   }
 
-  private owningPackage(el: Element): Element | undefined {
+  /** All packages containing `el`, from the root package down to the direct owner. */
+  private enclosingPackages(el: Element): Element[] {
+    const packages: Element[] = [];
     for (let p = el.parentElement; p; p = p.parentElement) {
       if (p.tagName.endsWith('EPackage') || p.tagName === 'eSubpackages') {
-        return p;
+        packages.unshift(p);
       }
     }
-    return undefined;
+    return packages;
   }
 
   private lastSegment(raw: string): string {

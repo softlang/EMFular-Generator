@@ -1,8 +1,8 @@
 import { Injectable } from '@angular/core';
-import {EClassJson, EDataTypeJson, EEnumJson} from './ecore-json';
+import {EClassJson, EDataTypeJson, EEnumJson, TypeRefJson} from './ecore-json';
 import {Attribute2JsonService} from './attribute2json.service';
 import {Reference2JsonService} from './reference2json.service';
-import {DocumentReferenceResolver} from './reference-resolving.service';
+import {DocumentReferenceResolver, toTypeRef} from './reference-resolving.service';
 
 @Injectable({
   providedIn: 'root',
@@ -20,7 +20,7 @@ export class Classifier2JsonService {
       name: el.getAttribute('name') ?? '',
       abstract: el.getAttribute('abstract') === 'true',
       interfaceLike: el.getAttribute('interface') === 'true',
-      resolvedSuperTypes: this.localSuperTypes(el, resolver),
+      superTypeRefs: this.superTypes(el, resolver),
       attributes: [],
       references: [],
     };
@@ -41,15 +41,14 @@ export class Classifier2JsonService {
   }
 
   /**
-   * Only supertypes defined in this document are kept; the generator needs a
-   * generated class for every supertype. External ones (e.g. EObject) and
-   * unresolvable ones are dropped.
+   * Keeps supertypes defined in this document and external ones (e.g. EObject),
+   * which carry a resourceUri. Dangling references into this document are dropped.
    */
-  private localSuperTypes(el: Element, resolver: DocumentReferenceResolver): string[] {
+  private superTypes(el: Element, resolver: DocumentReferenceResolver): TypeRefJson[] {
     return resolver.splitReferences(el.getAttribute('eSuperTypes') ?? '')
       .map(ref => resolver.resolve(ref))
-      .filter(ref => ref.origin === 'local')
-      .map(ref => ref.name);
+      .filter(ref => ref.origin !== 'unresolved')
+      .map(toTypeRef);
   }
 
   parseEEnum(el: Element): EEnumJson {

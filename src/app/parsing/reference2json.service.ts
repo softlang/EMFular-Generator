@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import {DocumentReferenceResolver} from './reference-resolving.service';
+import {DocumentReferenceResolver, toTypeRef} from './reference-resolving.service';
 import {EReferenceJson} from './ecore-json';
 
 @Injectable({
@@ -8,7 +8,6 @@ import {EReferenceJson} from './ecore-json';
 export class Reference2JsonService {
 
   parseEReference(el: Element, resolver: DocumentReferenceResolver): EReferenceJson {
-    const type = el.getAttribute('eType') ?? '';
     const opposite = el.getAttribute('eOpposite');
     const oppositeRef = opposite ? resolver.resolve(opposite) : undefined;
     // only a local opposite can be inspected for containment
@@ -16,7 +15,7 @@ export class Reference2JsonService {
     return {
       kind: 'EReference',
       name: el.getAttribute('name') ?? '',
-      resolvedType: resolver.resolve(type).name,
+      typeRef: toTypeRef(resolver.resolve(el.getAttribute('eType') ?? '')),
       lowerBound: Number(el.getAttribute('lowerBound') ?? '0'),
       upperBound: Number(el.getAttribute('upperBound') ?? '1'),
 

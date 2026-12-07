@@ -6,6 +6,7 @@ import {
   MULTI_ROOT_ECORE,
   ID_REFERENCES_ECORE,
   MIXED_REFERENCES_ECORE,
+  SUPERTYPES_ECORE,
 } from './test/referencing-test-models';
 
 describe('Ecore2JsonService - Reference Resolution Suite', () => {
@@ -84,19 +85,19 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
       expect(department).toBeDefined();
 
       // 1. Positional eSuperTypes resolution (#//@eClassifiers.0 -> NamedElement)
-      expect(employee?.resolvedSuperTypes).toContain('NamedElement');
-      expect(department?.resolvedSuperTypes).toContain('NamedElement');
+      expect(employee?.superTypeRefs.map((r) => r.name)).toContain('NamedElement');
+      expect(department?.superTypeRefs.map((r) => r.name)).toContain('NamedElement');
 
       // 2. Positional eType on EReference (#//@eClassifiers.2 -> Department)
       const deptRef = employee?.references.find((r) => r.name === 'department');
-      expect(deptRef?.resolvedType).toBe('Department');
+      expect(deptRef?.typeRef.name).toBe('Department');
 
       // 3. Positional eOpposite resolution (#//@eClassifiers.2/@eStructuralFeatures.0 -> employees)
       expect(deptRef?.resolvedOpposite).toBe('employees');
 
       // 4. Positional eType & eOpposite on Department.employees
       const empRef = department?.references.find((r) => r.name === 'employees');
-      expect(empRef?.resolvedType).toBe('Employee');
+      expect(empRef?.typeRef.name).toBe('Employee');
       expect(empRef?.resolvedOpposite).toBe('department');
 
       // 5. Tree Parent inference via containment + opposite
@@ -118,15 +119,15 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
 
       // 1. Attribute referencing an EEnum in sibling subpackage (#//types/OrderStatus)
       const statusAttr = orderClass?.attributes.find((a) => a.name === 'status');
-      expect(statusAttr?.type).toBe('OrderStatus');
+      expect(statusAttr?.typeRef.name).toBe('OrderStatus');
 
       // 2. Attribute referencing an EDataType via positional path (#//@eSubpackages.0/@eClassifiers.1 -> Money)
       const totalAmountAttr = orderClass?.attributes.find((a) => a.name === 'totalAmount');
-      expect(totalAmountAttr?.type).toBe('Money');
+      expect(totalAmountAttr?.typeRef.name).toBe('Money');
 
       // 3. Reference pointing up to root package (#//Store)
       const storeRef = orderClass?.references.find((r) => r.name === 'store');
-      expect(storeRef?.resolvedType).toBe('Store');
+      expect(storeRef?.typeRef.name).toBe('Store');
     });
   });
 
@@ -144,11 +145,11 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
 
       // 1. Root index notation (/0/URL)
       const linkAttr = webPageClass?.attributes.find((a) => a.name === 'link');
-      expect(linkAttr?.type).toBe('URL');
+      expect(linkAttr?.typeRef.name).toBe('URL');
 
       // 2. Positional root index notation (#/0/@eClassifiers.1 -> UUID)
       const pageIdAttr = webPageClass?.attributes.find((a) => a.name === 'pageId');
-      expect(pageIdAttr?.type).toBe('UUID');
+      expect(pageIdAttr?.typeRef.name).toBe('UUID');
     });
   });
 
@@ -168,11 +169,11 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
 
       // 1. #_id reference (Node.outgoing -> #_cls_edge)
       const outgoingRef = nodeClass?.references.find((r) => r.name === 'outgoing');
-      expect(outgoingRef?.resolvedType).toBe('Edge');
+      expect(outgoingRef?.typeRef.name).toBe('Edge');
 
       // 2. Bare _id reference (Edge.target -> _cls_node)
       const targetRef = edgeClass?.references.find((r) => r.name === 'target');
-      expect(targetRef?.resolvedType).toBe('Node');
+      expect(targetRef?.typeRef.name).toBe('Node');
     });
   });
 
@@ -189,19 +190,19 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
 
       // 1. Built-in Ecore datatypes
       const libNameAttr = library?.attributes.find((a) => a.name === 'name');
-      expect(libNameAttr?.type).toBe('EString');
+      expect(libNameAttr?.typeRef.name).toBe('EString');
 
       const bookPagesAttr = book?.attributes.find((a) => a.name === 'pages');
-      expect(bookPagesAttr?.type).toBe('EInt');
+      expect(bookPagesAttr?.typeRef.name).toBe('EInt');
 
       // 2. Name-based opposite resolution
       const booksRef = library?.references.find((r) => r.name === 'books');
       const libRef = book?.references.find((r) => r.name === 'library');
 
-      expect(booksRef?.resolvedType).toBe('Book');
+      expect(booksRef?.typeRef.name).toBe('Book');
       expect(booksRef?.resolvedOpposite).toBe('library');
 
-      expect(libRef?.resolvedType).toBe('Library');
+      expect(libRef?.typeRef.name).toBe('Library');
       expect(libRef?.resolvedOpposite).toBe('books');
 
       // 3. Tree Parent inference (Library contains books -> Library is tree parent of Book)
@@ -210,8 +211,71 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
     });
   });
 
+  describe('Packages of used types', () => {
+    it('should expose the package path and URI of attribute and reference types', () => {
+      const domain = service.parse(SUBPACKAGES_ECORE)[0].subPackages?.find((p) => p.name === 'domain');
+      const order = domain?.eClasses.find((c) => c.name === 'Order');
+      expect(order?.attributes.map((a) => a.typeRef)).toEqual([
+        { name: 'OrderStatus', kind: 'enum', pkgPath: ['shop', 'types'], pkgUri: 'http://example.org/shop/types' },
+        { name: 'Money', kind: 'dataType', pkgPath: ['shop', 'types'], pkgUri: 'http://example.org/shop/types' },
+      ]);
+      expect(order?.references[0].typeRef)
+        .toEqual({ name: 'Store', kind: 'class', pkgPath: ['shop'], pkgUri: 'http://example.org/shop' });
+    });
+
+    it('should distinguish supertypes with the same name by package path', () => {
+      const billing = service.parse(SUPERTYPES_ECORE)[0].subPackages?.find((p) => p.name === 'billing');
+      const superTypeRefs = (name: string) => billing?.eClasses.find((c) => c.name === name)?.superTypeRefs;
+      expect(superTypeRefs('PremiumAccount'))
+        .toEqual([{ name: 'Account', kind: 'class', pkgPath: ['inherit', 'auth'], pkgUri: 'http://example.org/inherit/auth' }]);
+      expect(superTypeRefs('AuditedAccount'))
+        .toEqual([{ name: 'Account', kind: 'class', pkgPath: ['inherit', 'billing'], pkgUri: 'http://example.org/inherit/billing' },
+          { name: 'EObject', kind: 'external', pkgPath: [], resourceUri: 'http://www.eclipse.org/emf/2002/Ecore' }]);
+    });
+
+    it('should give external types an empty package path', () => {
+      const library = service.parse(MIXED_REFERENCES_ECORE)[0].eClasses.find((c) => c.name === 'Library');
+      const nameAttr = library?.attributes.find((a) => a.name === 'name');
+      expect(nameAttr?.typeRef).toEqual({ name: 'EString', kind: 'primitive', pkgPath: [], resourceUri: 'http://www.eclipse.org/emf/2002/Ecore' });
+    });
+  });
+
+  describe('Type kinds and TypeScript types', () => {
+    const pkg = () => service.parse(`<?xml version="1.0" encoding="UTF-8"?>
+<ecore:EPackage xmlns:xmi="http://www.omg.org/XMI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore" name="p" nsURI="urn:p">
+  <eClassifiers xsi:type="ecore:EEnum" name="Color"><eLiterals name="RED"/><eLiterals name="BLUE"/></eClassifiers>
+  <eClassifiers xsi:type="ecore:EDataType" name="Money"/>
+  <eClassifiers xsi:type="ecore:EClass" name="Named" abstract="true" interface="true"/>
+  <eClassifiers xsi:type="ecore:EClass" name="Base"/>
+  <eClassifiers xsi:type="ecore:EClass" name="C" eSuperTypes="#//Named #//Base">
+    <eStructuralFeatures xsi:type="ecore:EAttribute" name="count" eType="ecore:EDataType http://www.eclipse.org/emf/2002/Ecore#//ELongObject"/>
+    <eStructuralFeatures xsi:type="ecore:EAttribute" name="color" eType="#//Color"/>
+    <eStructuralFeatures xsi:type="ecore:EAttribute" name="price" eType="#//Money"/>
+    <eStructuralFeatures xsi:type="ecore:EAttribute" name="other" eType="ecore:EDataType other.ecore#//Custom"/>
+    <eStructuralFeatures xsi:type="ecore:EAttribute" name="untyped"/>
+  </eClassifiers>
+</ecore:EPackage>`)[0];
+
+    it('should resolve kind, TypeScript type and enum default of attributes', () => {
+      const c = pkg().eClasses.find((cls) => cls.name === 'C');
+      expect(c?.attributes.map((a) => [a.name, a.typeRef.kind, a.tsType, a.enumDefault])).toEqual([
+        ['count', 'primitive', 'number', undefined],
+        ['color', 'enum', 'Color', 'RED'],
+        ['price', 'dataType', 'Money', undefined],
+        ['other', 'external', 'Custom', undefined],
+        ['untyped', 'unknown', 'any', undefined],
+      ]);
+    });
+
+    it('should distinguish interfaces from classes in supertypes', () => {
+      const c = pkg().eClasses.find((cls) => cls.name === 'C');
+      expect(c?.superTypeRefs.map((s) => [s.name, s.kind])).toEqual([['Named', 'interface'], ['Base', 'class']]);
+    });
+  });
+
   describe('Supertypes', () => {
-    it('should keep only local supertypes and drop external and unresolvable ones', () => {
+    it('should keep local and external supertypes and drop unresolvable ones', () => {
       const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <ecore:EPackage xmlns:xmi="http://www.omg.org/XMI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                xmlns:ecore="http://www.eclipse.org/emf/2002/Ecore" name="p" nsURI="urn:p">
@@ -220,7 +284,9 @@ describe('Ecore2JsonService - Reference Resolution Suite', () => {
                 eSuperTypes="#//A ecore:EClass http://www.eclipse.org/emf/2002/Ecore#//EObject #//Missing"/>
 </ecore:EPackage>`;
       const b = service.parse(xml)[0].eClasses.find((c) => c.name === 'B');
-      expect(b?.resolvedSuperTypes).toEqual(['A']);
+      expect(b?.superTypeRefs.map((r) => r.name)).toEqual(['A', 'EObject']);
+      expect(b?.superTypeRefs[1])
+        .toEqual({ name: 'EObject', kind: 'external', pkgPath: [], resourceUri: 'http://www.eclipse.org/emf/2002/Ecore' });
     });
   });
 });

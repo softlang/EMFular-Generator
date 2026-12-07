@@ -29,6 +29,13 @@ describe('ReferenceResolvingService', () => {
         .toMatchObject({ origin: 'local', name: 'OrderStatus', pkgUri: 'http://example.org/shop/types' });
     });
 
+    it('reports the package path from the root package down to the direct owner', () => {
+      expect(resolver.resolve('#//Store')).toMatchObject({ pkgPath: ['shop'] });
+      expect(resolver.resolve('#//types/OrderStatus')).toMatchObject({ pkgPath: ['shop', 'types'] });
+      expect(resolver.resolve('#//@eSubpackages.1/@eClassifiers.0/@eStructuralFeatures.2'))
+        .toMatchObject({ pkgPath: ['shop', 'domain'] });
+    });
+
     it('returns the target element for local references', () => {
       const ref = resolver.resolve('#//Store');
       expect(ref.origin === 'local' && ref.element.getAttribute('name')).toBe('Store');
@@ -55,6 +62,11 @@ describe('ReferenceResolvingService', () => {
       expect(resolver.resolve('/0/URL').name).toBe('URL');
       expect(resolver.resolve('#/0/@eClassifiers.1').name).toBe('UUID');
       expect(resolver.resolve('#/1/WebPage').name).toBe('WebPage');
+    });
+
+    it('starts the package path at the root package containing the target', () => {
+      expect(resolver.resolve('/0/URL')).toMatchObject({ pkgPath: ['primitives'] });
+      expect(resolver.resolve('#/1/WebPage')).toMatchObject({ pkgPath: ['content'] });
     });
 
     it('treats an empty root segment as root 0', () => {
