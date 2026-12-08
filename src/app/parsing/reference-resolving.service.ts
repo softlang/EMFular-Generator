@@ -1,286 +1,190 @@
 import { Injectable } from '@angular/core';
-import {
-  ClassifierKind,
-  ClassifierRef,
-  ClassifierSymbol,
-  createSymbolTable,
-  FeatureKind,
-  FeatureRef,
-  FeatureSymbol,
-  IndexSet,
-  ParseWarning,
-  RefIndex,
-  RootPackage,
-  SymbolTable,
-} from './symbol-table';
+import { TypeKind, TypeRefJson } from './ecore-json';
+import { primitiveTsType } from './primitive-types';
 
 /**
- * The only place that knows about Ecore's referencing mechanisms:
- *   - positional XPath   "#//@eClassifiers.2/@eStructuralFeatures.0"
- *   - name path          "#//types/OrderStatus", "#//Book/library"
- *   - root index         "/0/URL", "#/0/@eClassifiers.1"
- *   - xmi:id             "#_id" and bare "_id"
- *   - external           "ecore:EDataType http://...Ecore#//EString"
- *   - legacy bare names  "ecore:Person"
- *
- * Phase 1: buildSymbolTable(doc) indexes everything.
- * Phase 2: resolveClassifier / resolveFeature answer lookups for any raw string.
+ * Outcome of resolving one reference. `name` is always set, so callers that
+ * only need a type name can use it directly; `origin` tells them how much to
+ * trust it.
+ *  - local:      target found in this document (`name` is its name attribute,
+ *                `pkgPath` the names of its enclosing packages, outermost first)
+ *  - external:   target lives in another resource and is not followed
+ *                (`name` is the last segment of the fragment)
+ *  - unresolved: no target found (`name` is the last segment of the raw string)
  */
+export type ResolvedRef =
+  | { origin: 'local'; name: string; element: Element; pkgPath: string[]; pkgUri?: string }
+  | { origin: 'external'; name: string; resourceUri: string }
+  | { origin: 'unresolved'; name: string };
+
+/** Reduces a resolved reference to what the JSON model exposes to the generator. */
+export function toTypeRef(ref: ResolvedRef): TypeRefJson {
+  const kind = typeKind(ref);
+  switch (ref.origin) {
+    case 'local':
+      return { name: ref.name, kind, pkgPath: ref.pkgPath, pkgUri: ref.pkgUri };
+    case 'external':
+      return { name: ref.name, kind, pkgPath: [], resourceUri: ref.resourceUri };
+    case 'unresolved':
+      return { name: ref.name, kind, pkgPath: [] };
+  }
+}
+
+function typeKind(ref: ResolvedRef): TypeKind {
+  // by name only: models that redefine e.g. EString locally still get the primitive
+  if (primitiveTsType(ref.name)) {
+    return 'primitive';
+  }
+  if (ref.origin !== 'local') {
+    return ref.origin === 'external' ? 'external' : 'unknown';
+  }
+  switch (ref.element.getAttribute('xsi:type')) {
+    case 'ecore:EClass':
+      return ref.element.getAttribute('interface') === 'true' ? 'interface' : 'class';
+    case 'ecore:EEnum':
+      return 'enum';
+    case 'ecore:EDataType':
+      return 'dataType';
+    default:
+      return 'unknown';
+  }
+}
+
 @Injectable({
   providedIn: 'root',
 })
 export class ReferenceResolvingService {
-  // ---------------------------------------------------------------- phase 1
 
-  /** Root packages in document order (one, or several inside <xmi:XMI>). */
-  rootPackages(doc: Document): RootPackage[] {
+  /** Creates a resolver that is scoped to a single parsed .ecore document. */
+  forDocument(doc: Document): DocumentReferenceResolver {
+    return new DocumentReferenceResolver(doc);
+  }
+}
+
+/**
+ * Resolves EMF references (eType, eSuperTypes, eOpposite, ...) within one
+ * document to the element they point at. Supported forms:
+ *
+ *  - xmi:id                  `#_cls_edge`, `_cls_edge`
+ *  - name path               `#//Book`, `#//types/OrderStatus`, `#//Book/library`
+ *  - positional path         `#//@eClassifiers.2/@eStructuralFeatures.0`
+ *  - explicit root index     `#/1/Foo`, `/0/@eClassifiers.1`
+ *  - other resources         `ecore:EDataType http://www.eclipse.org/emf/2002/Ecore#//EString`
+ *    (not followed, only the name and the resource URI are reported)
+ */
+export class DocumentReferenceResolver {
+
+  /** The resource's root objects: children of <xmi:XMI>, otherwise the document element. */
+  private readonly roots: Element[];
+  private readonly idIndex = new Map<string, Element>();
+
+  constructor(doc: Document) {
     const docElem = doc.documentElement;
-    if (this.isEPackage(docElem)) {
-      return [{ element: docElem }];
-    }
-    const found: Element[] = [];
-    const walk = (el: Element) => {
-      if (this.isEPackage(el)) {
-        found.push(el);
-        return;
-      }
-      Array.from(el.children).forEach(walk);
-    };
-    walk(docElem);
-    return found.map((element, rootIndex) => ({ element, rootIndex }));
-  }
+    this.roots = docElem.tagName === 'xmi:XMI' ? Array.from(docElem.children) : [docElem];
 
-  buildSymbolTable(doc: Document): SymbolTable {
-    const table = createSymbolTable();
-    for (const { element, rootIndex } of this.rootPackages(doc)) {
-      const base = rootIndex === undefined ? '//' : `/${rootIndex}/`;
-      this.indexPackage(element, table, base, base, []);
-    }
-    return table;
-  }
-
-  private indexPackage(
-    pkg: Element,
-    table: SymbolTable,
-    posBase: string,
-    nameBase: string,
-    parentPath: string[]
-  ): void {
-    const pkgPath = [...parentPath, pkg.getAttribute('name') ?? ''];
-    const nsUri = pkg.getAttribute('nsURI');
-    if (nsUri) table.nsUris.add(nsUri);
-
-    let classifierIdx = 0;
-    let subpackageIdx = 0;
-
-    for (const child of Array.from(pkg.children)) {
-      if (child.tagName === 'eClassifiers') {
-        this.indexClassifier(
-          child,
-          classifierIdx++,
-          table,
-          posBase,
-          nameBase,
-          pkgPath,
-        );
-      } else if (child.tagName === 'eSubpackages') {
-        const name = child.getAttribute('name') ?? '';
-        this.indexPackage(
-          child,
-          table,
-          `${posBase}@eSubpackages.${subpackageIdx++}/`,
-          `${nameBase}${name}/`,
-          pkgPath
-        );
+    for (const el of Array.from(doc.getElementsByTagName('*'))) {
+      const id = el.getAttribute('xmi:id');
+      if (id) {
+        this.idIndex.set(id, el);
       }
     }
   }
 
-  private indexClassifier(
-    el: Element,
-    idx: number,
-    table: SymbolTable,
-    posBase: string,
-    nameBase: string,
-    pkgPath: string[],
-  ): void {
-    const kind = this.typeOf(el) as ClassifierKind | undefined;
-    if (kind !== 'EClass' && kind !== 'EEnum' && kind !== 'EDataType') return;
-
-    const name = el.getAttribute('name') ?? '';
-    const id = el.getAttribute('xmi:id') ?? undefined;
-    const posPath = `${posBase}@eClassifiers.${idx}`;
-    const namePath = `${nameBase}${name}`;
-
-    const sym: ClassifierSymbol = {
-      name,
-      kind,
-      pkgPath,
-      id,
-      element: el,
+  /** Resolves a single reference. Never fails; check `origin` instead. */
+  resolve(raw: string): ResolvedRef {
+    const { uri, fragment } = this.split(raw);
+    if (uri) {
+      return { origin: 'external', name: this.lastSegment(fragment), resourceUri: uri };
+    }
+    const element = this.findElement(fragment);
+    if (!element) {
+      return { origin: 'unresolved', name: this.lastSegment(raw) };
+    }
+    const packages = this.enclosingPackages(element);
+    return {
+      origin: 'local',
+      name: element.getAttribute('name') ?? '',
+      element,
+      pkgPath: packages.map(p => p.getAttribute('name') ?? ''),
+      pkgUri: packages.at(-1)?.getAttribute('nsURI') ?? undefined,
     };
-    const c = table.classifiers;
-    this.register(c.byIndex, posPath, sym, table, el);
-    this.register(c.byPath, namePath, sym, table, el);
-    if (id) this.register(c.byId, id, sym, table, el);
-
-    if (kind !== 'EClass') return;
-
-    let featureIdx = 0;
-    for (const f of Array.from(el.children)) {
-      if (f.tagName !== 'eStructuralFeatures') continue;
-      const fKind = this.typeOf(f) as FeatureKind | undefined;
-      const fPos = `${posPath}/@eStructuralFeatures.${featureIdx++}`;
-      if (fKind !== 'EAttribute' && fKind !== 'EReference') continue;
-
-      const fName = f.getAttribute('name') ?? '';
-      const fId = f.getAttribute('xmi:id') ?? undefined;
-      const fSym: FeatureSymbol = {
-        name: fName,
-        kind: fKind,
-        ownerClassName: name,
-        ownerPkgPath: pkgPath,
-        containment: f.getAttribute('containment') === 'true',
-        id: fId,
-        element: f,
-      };
-      this.register(table.features.byIndex, fPos, fSym, table, f);
-      this.register(table.features.byPath, `${namePath}/${fName}`, fSym, table, f);
-      if (fId) this.register(table.features.byId, fId, fSym, table, f);
-    }
   }
 
-  private register<T>(
-    index: RefIndex<T>,
-    key: string,
-    sym: T,
-    table: SymbolTable,
-    from: Element
-  ): void {
-    if (!index.set(key, sym)) {
-      this.addWarning(
-        table,
-        'duplicate-key',
-        `Duplicate reference key '${key}': the later definition replaces the earlier one`,
-        from
-      );
-    }
-  }
-
-  // ---------------------------------------------------------------- phase 2
-
-  resolveClassifier(raw: string, table: SymbolTable, from?: Element): ClassifierRef {
-    const { uri, fragment } = this.splitRef(raw);
-
-    if (uri && !table.nsUris.has(uri)) {
-      return { name: this.nameOf(fragment), pkgUri: uri, origin: 'external' };
-    }
-
-    const sym = this.lookup(table.classifiers, fragment);
-    if (sym) {
-      return { name: sym.name, pkgPath: sym.pkgPath, origin: 'local' };
-    }
-
-    this.warnUnresolved(raw, table, from);
-    return { name: this.nameOf(fragment), origin: 'unresolved' };
-  }
-
-  resolveFeature(raw: string, table: SymbolTable, from?: Element): FeatureRef {
-    const { uri, fragment } = this.splitRef(raw);
-
-    if (uri && !table.nsUris.has(uri)) {
-      return { name: this.nameOf(fragment), pkgUri: uri, origin: 'external' };
-    }
-
-    const sym = this.lookup(table.features, fragment);
-    if (sym) {
-      return {
-        name: sym.name,
-        ownerClassName: sym.ownerClassName,
-        ownerPkgPath: sym.ownerPkgPath,
-        containment: sym.containment,
-        origin: 'local',
-      };
-    }
-
-    this.warnUnresolved(raw, table, from);
-    return { name: this.nameOf(fragment), origin: 'unresolved' };
-  }
-
-  addWarning(
-    table: SymbolTable,
-    code: ParseWarning['code'],
-    message: string,
-    from?: Element
-  ): void {
-    table.warnings.push({ code, message, location: from ? this.describe(from) : undefined })
-  }
-
-  // ---------------------------------------------------------------- helpers
-
-  private lookup<T>(index: IndexSet<T>, fragment: string): T | undefined {
-    return index.byId.get(fragment) ?? index.byIndex.get(fragment) ?? index.byPath.get(fragment);
-  }
-
-  private warnUnresolved(raw: string, table: SymbolTable, from?: Element): void {
-    if (!raw.trim()) {
-      this.addWarning(table, 'missing-reference', 'Reference is empty', from);
-    } else {
-      this.addWarning(table, 'unresolved-reference', `Could not resolve reference '${raw}'`, from)
-    }
-  }
-
-  private describe(el: Element): string {
-    const names: string[] = [];
-    for (let cur: Element | null = el; cur; cur = cur.parentElement) {
-      const n = cur.getAttribute('name');
-      if (n) names.unshift(n);
-    }
-    return names.join('.');
-  }
-
-  private nameOf(fragment: string): string {
-    const idx = Math.max(fragment.lastIndexOf('/'), fragment.lastIndexOf(':'));
-    const last = idx >= 0 ? fragment.substring(idx + 1) : fragment;
-    return last.startsWith('@') ? '' : last;
-  }
-
-  /** "ecore:EDataType http://x#//EString" -> {uri:'http://x', fragment:'//EString'} */
-  private splitRef(raw: string): { uri?: string; fragment: string } {
-    const token = (raw ?? '').trim().split(/\s+/).pop() ?? '';
-    const hash = token.indexOf('#');
-    if (hash > 0) {
-      return { uri: token.substring(0, hash), fragment: token.substring(hash + 1) };
-    }
-    return { fragment: hash === 0 ? token.substring(1) : token };
-  }
-
-  public splitRefList(raw: string): string[] {
+  /**
+   * Splits a multi-valued attribute into single references. A type prefix
+   * like `ecore:EClass` belongs to the reference that follows it.
+   */
+  splitReferences(raw: string): string[] {
     const tokens = raw.split(/\s+/).filter(Boolean);
-    const result: string[] = [];
+    const refs: string[] = [];
     for (let i = 0; i < tokens.length; i++) {
-      const isTypePrefix =
-        tokens[i].includes(':') &&
-        !tokens[i].includes('#') &&
-        !tokens[i].includes('/') &&
-        tokens[i + 1]?.includes('#');
-      if (isTypePrefix) {
-        result.push(`${tokens[i]} ${tokens[i + 1]}`); // "ecore:EClass http://…#//EObject"
+      const next = tokens[i + 1];
+      if (this.isTypePrefix(tokens[i]) && next?.includes('#')) {
+        refs.push(`${tokens[i]} ${next}`);
         i++;
       } else {
-        result.push(tokens[i]);
+        refs.push(tokens[i]);
       }
     }
-    return result;
+    return refs;
   }
 
-  private isEPackage(el: Element): boolean {
-    return el.tagName.endsWith('EPackage') || this.typeOf(el) === 'EPackage';
+  private isTypePrefix(token: string): boolean {
+    return /^[\w.-]+:[\w.-]+$/.test(token);
   }
 
-  /** "ecore:EClass" -> "EClass" */
-  public typeOf(el: Element): string | undefined {
-    const t = el.getAttribute('xsi:type') ?? el.getAttribute('xmi:type');
-    return t ? t.substring(t.indexOf(':') + 1) : undefined;
+  /** Separates `[typePrefix ]uri#fragment` into resource URI and fragment. */
+  private split(raw: string): { uri: string; fragment: string } {
+    const parts = raw.trim().split(/\s+/);
+    const ref = parts[parts.length - 1];
+    const hash = ref.indexOf('#');
+    return hash >= 0
+      ? { uri: ref.substring(0, hash), fragment: ref.substring(hash + 1) }
+      : { uri: '', fragment: ref };
+  }
+
+  private findElement(fragment: string): Element | undefined {
+    if (!fragment) {
+      return undefined;
+    }
+    if (!fragment.startsWith('/')) {
+      return this.idIndex.get(fragment);
+    }
+    const [rootSegment, ...segments] = fragment.substring(1).split('/');
+    let current: Element | undefined = this.roots[rootSegment === '' ? 0 : Number(rootSegment)];
+    for (const segment of segments) {
+      if (!current) {
+        return undefined;
+      }
+      current = this.child(current, decodeURIComponent(segment));
+    }
+    return current;
+  }
+
+  /** Follows one path segment: `@feature.index` (positional) or a name. */
+  private child(parent: Element, segment: string): Element | undefined {
+    const children = Array.from(parent.children);
+    if (segment.startsWith('@')) {
+      const dot = segment.lastIndexOf('.');
+      const feature = dot > 0 ? segment.substring(1, dot) : segment.substring(1);
+      const index = dot > 0 ? Number(segment.substring(dot + 1)) : 0;
+      return children.filter(c => c.tagName === feature)[index];
+    }
+    return children.find(c => c.getAttribute('name') === segment);
+  }
+
+  /** All packages containing `el`, from the root package down to the direct owner. */
+  private enclosingPackages(el: Element): Element[] {
+    const packages: Element[] = [];
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p.tagName.endsWith('EPackage') || p.tagName === 'eSubpackages') {
+        packages.unshift(p);
+      }
+    }
+    return packages;
+  }
+
+  private lastSegment(raw: string): string {
+    return raw.split(/[/#]/).pop() ?? raw;
   }
 }

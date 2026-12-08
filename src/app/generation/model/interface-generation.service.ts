@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import { EClassJson, EPackageJson } from '../../parsing/ecore-json';
+import { localSuperTypes } from './local-super-types';
 import { TemplateLoadService } from '../../utils/template-load.service';
 import { PlaceholderReplacerService } from '../../utils/place-holder-replacer.service';
 import { ZipService } from '../../utils/zip.service';
@@ -33,7 +34,7 @@ export class InterfaceGenerationService {
     interfaceTemplate: string
   ): string {
 
-    const superInterfaces = cls.superTypes.map((r) => r.name);
+    const superInterfaces = localSuperTypes(cls).map(ref => ref.name);
     const typeImports = superInterfaces.length > 0
       ? superInterfaces
         .map(name => `import type { ${name} } from './${name}';`)

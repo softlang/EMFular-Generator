@@ -1,87 +1,72 @@
 import { Injectable } from '@angular/core';
-import { EClassifierJson, EClassJson, EDataTypeJson, EEnumJson } from './ecore-json';
-import { Attribute2JsonService } from './attribute2json.service';
-import { Reference2JsonService } from './reference2json.service';
-import { ReferenceResolvingService } from './reference-resolving.service';
-import { SymbolTable } from './symbol-table';
+import {EClassJson, EDataTypeJson, EEnumJson, TypeRefJson} from './ecore-json';
+import {Attribute2JsonService} from './attribute2json.service';
+import {Reference2JsonService} from './reference2json.service';
+import {DocumentReferenceResolver, toTypeRef} from './reference-resolving.service';
 
 @Injectable({
   providedIn: 'root',
 })
 export class Classifier2JsonService {
+
   constructor(
     private attribute2json: Attribute2JsonService,
     private reference2json: Reference2JsonService,
-    private referenceResolver: ReferenceResolvingService,
   ) {}
 
-  parseEClass(el: Element, index: number, table: SymbolTable): EClassJson {
-    const general = this.parseClassifier(el, index);
-    const superTypes = this.referenceResolver.splitRefList(el.getAttribute('eSuperTypes') ?? '').map((s) => this.referenceResolver.resolveClassifier(s, table, el));
-
+  parseEClass(el: Element, resolver: DocumentReferenceResolver): EClassJson {
     const cls: EClassJson = {
-      ...general,
       kind: 'EClass',
+      name: el.getAttribute('name') ?? '',
       abstract: el.getAttribute('abstract') === 'true',
       interfaceLike: el.getAttribute('interface') === 'true',
-      superTypes,
+      superTypeRefs: this.superTypes(el, resolver),
       attributes: [],
       references: [],
     };
 
     for (const child of Array.from(el.children)) {
-      if (child.tagName !== 'eStructuralFeatures') continue;
-      const type = this.referenceResolver.typeOf(child);
-      switch (type) {
-        case 'EAttribute':
-          cls.attributes.push(this.attribute2json.parseEAttribute(child,table));
-          break;
-        case 'EReference':
-          cls.references.push(this.reference2json.parseEReference(child,table));
-          break;
-        default:
-          this.referenceResolver.addWarning(
-            table,
-            'unknown-element-type',
-            `Skipped feature with unsupported type '${type ?? 'none'}'`,
-            child
-          );
+      const type = child.getAttribute('xsi:type');
+      if (type === 'ecore:EAttribute') {
+        cls.attributes.push(
+          this.attribute2json.parseEAttribute(child, resolver)
+        );
+      } else if (type === 'ecore:EReference') {
+        cls.references.push(
+          this.reference2json.parseEReference(child, resolver)
+        );
       }
     }
     return cls;
   }
 
-  parseEEnum(el: Element, index: number): EEnumJson {
-    const general = this.parseClassifier(el, index);
+  /**
+   * Keeps supertypes defined in this document and external ones (e.g. EObject),
+   * which carry a resourceUri. Dangling references into this document are dropped.
+   */
+  private superTypes(el: Element, resolver: DocumentReferenceResolver): TypeRefJson[] {
+    return resolver.splitReferences(el.getAttribute('eSuperTypes') ?? '')
+      .map(ref => resolver.resolve(ref))
+      .filter(ref => ref.origin !== 'unresolved')
+      .map(toTypeRef);
+  }
+
+  parseEEnum(el: Element): EEnumJson {
     return {
-      ...general,
       kind: 'EEnum',
+      name: el.getAttribute('name') ?? '',
       literals: Array.from(el.children)
         .filter(c => c.tagName === 'eLiterals')
         .map(c => c.getAttribute('name') ?? ''),
     };
   }
 
-  parseEDataType(el: Element, index: number): EDataTypeJson {
-    const general = this.parseClassifier(el, index);
+  parseEDataType(el: Element): EDataTypeJson {
     return {
-      ...general,
       kind: 'EDataType',
+      name: el.getAttribute('name') ?? '',
       instanceTypeName: el.getAttribute('instanceTypeName') ?? '',
     };
   }
 
-  private parseClassifier(el: Element, index: number): EClassifierJson {
-    const name: string | null = el.getAttribute('name');
-    const res: EClassifierJson = {
-      _index: index,
-      _rawName: name ?? '',
-      name: name ?? '', //todo
-    };
-    const id: string | null = el.getAttribute('xmi:id');
-    if (id) {
-      res._id = id;
-    }
-    return res;
-  }
 }

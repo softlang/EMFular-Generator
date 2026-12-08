@@ -1,5 +1,6 @@
 import {Injectable} from '@angular/core';
 import {EClassJson, EPackageJson} from '../../parsing/ecore-json';
+import {localSuperTypes} from '../model/local-super-types';
 
 @Injectable({
   providedIn: 'root',
@@ -20,8 +21,8 @@ export class RootFindingService {
 
     for (const cls of model.eClasses) {
       for (const ref of cls.references ?? []) {
-        if (ref.containment && ref.resolvedType && ref.resolvedType !== cls.name) {
-          containedTargets.add(ref.resolvedType);
+        if (ref.containment && ref.typeRef.name && ref.typeRef.name !== cls.name) {
+          containedTargets.add(ref.typeRef.name);
         }
       }
     }
@@ -29,7 +30,7 @@ export class RootFindingService {
     // 2. Precompute immediate subtypes ("children")
     const children = new Map<string, string[]>();
     for (const cls of model.eClasses) {
-      for (const sup of cls.superTypes.map((r) => r.name) ?? []) {
+      for (const { name: sup } of localSuperTypes(cls)) {
         const arr = children.get(sup) ?? [];
         arr.push(cls.name);
         children.set(sup, arr);
@@ -43,7 +44,7 @@ export class RootFindingService {
       ctsize = containedTargets.size;
       for (const cls of model.eClasses) {
         if (
-          cls.superTypes.map((r) => r.name).some(sup => containedTargets.has(sup))
+          localSuperTypes(cls).some(sup => containedTargets.has(sup.name))
         ) {
           containedTargets.add(cls.name)
         }

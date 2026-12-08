@@ -2,11 +2,10 @@ import { Injectable } from '@angular/core';
 import {
   EAttributeJson,
   EClassJson,
-  EDataTypeJson,
-  EEnumJson,
   EPackageJson,
   EReferenceJson
 } from '../../parsing/ecore-json';
+import { localSuperTypes } from './local-super-types';
 import { TemplateLoadService } from '../../utils/template-load.service';
 import { PlaceholderReplacerService } from '../../utils/place-holder-replacer.service';
 import { ZipService } from '../../utils/zip.service';
@@ -30,41 +29,35 @@ export class ClassGenerationService {
     );
     const targetFolder = `src/app/${model.name}/core/`
 
-    const classMap = new Map(model.eClasses.map(c => [c.name, c]));
-
     for (const cls of model.eClasses) {
       if (cls.interfaceLike) continue; // interfaces handled on interface service
 
-      const fileContent = this.buildClassFile(cls, classMap, model, classTemplate);
+      const fileContent = this.buildClassFile(cls, model, classTemplate);
       this.zip.addFile(`${targetFolder}/${cls.name}.ts`, fileContent);
     }
   }
 
   private buildClassFile(
     cls: EClassJson,
-    classMap: Map<string, EClassJson>,
     model: EPackageJson,
     template: string
   ): string {
 
-    const usedEnums: Set<string> = new Set(); //filled by attributes
-    // fill both at once since same usage const usedTypes: Set<string> = new Set(); //filled by attributes
-
-    const ATTRIBUTES = this.buildAttributes(cls, model.eEnums, usedEnums, model.eDataTypes, usedEnums);
+    const ATTRIBUTES = this.buildAttributes(cls);
     const REFERENCES = this.buildReferences(cls);
 
-
-    //distinguish interfaces and real classes on super:
-    const [interfaces, realClasses] = cls.superTypes.map((r) => r.name).reduce(
-      ([i, r], name) => {
-        const sup = classMap.get(name)!;
-        if (sup.interfaceLike) i.push(name);
-        else r.push(name);
-        return [i, r];
-      },
-      [[], []] as [string[], string[]]
+    // enums and data types both live in _meta_
+    const usedMetaTypes = new Set(
+      cls.attributes
+        .map(a => a.typeRef)
+        .filter(t => t.kind === 'enum' || t.kind === 'dataType')
+        .map(t => t.name)
     );
 
+    //distinguish interfaces and real classes on super:
+    const superTypes = localSuperTypes(cls);
+    const interfaces = superTypes.filter(s => s.kind === 'interface').map(s => s.name);
+    const realClasses = superTypes.filter(s => s.kind !== 'interface').map(s => s.name);
 
     // implements:
     const IMPLEMENTS = interfaces.length > 0
@@ -75,7 +68,7 @@ export class ClassGenerationService {
     const realParent = realClasses[0] ?? null;
     const EXTENDS = realParent ?? 'Referencable<any>';
 
-    const IMPORTS = this.buildImports(cls, interfaces, realParent, usedEnums, model);
+    const IMPORTS = this.buildImports(cls, interfaces, realParent, usedMetaTypes, model);
 
 
     return this.replacer.applyPlaceholders(template, {
@@ -94,7 +87,7 @@ export class ClassGenerationService {
     cls: EClassJson,
     interfaces: string[],
     realParent: string|null,
-    usedEnums: Set<string>,
+    usedMetaTypes: Set<string>,
     model: EPackageJson): string {
     const imports = new Set<string>();
     //basic import: eClass and attribuets and reference decorators if needed from emfular:
@@ -106,16 +99,16 @@ export class ClassGenerationService {
     );
     // referenced types (type-only), but skip real parent and self
     cls.references.forEach(ref => {
-      if (ref.resolvedType === realParent) return;
-      if (ref.resolvedType === cls.name) return;
-      imports.add(`import type { ${ref.resolvedType} } from './${ref.resolvedType}';`);
+      if (ref.typeRef.name === realParent) return;
+      if (ref.typeRef.name === cls.name) return;
+      imports.add(`import type { ${ref.typeRef.name} } from './${ref.typeRef.name}';`);
     });
     //modelList if needed (type-only)
     if (cls.references.some(r => r.upperBound !== 1)) {
       imports.add(`import type { ModelList } from 'emfular-core';`);
     }
     // meta:
-    imports.add(`import { ${model.name}Meta${cls.references.length> 0?`, ${cls.name}Refs`:'' }${usedEnums.size>0?", "+Array.from(usedEnums).join(", "):''} } from './_meta_';`)
+    imports.add(`import { ${model.name}Meta${cls.references.length> 0?`, ${cls.name}Refs`:'' }${usedMetaTypes.size>0?", "+Array.from(usedMetaTypes).join(", "):''} } from './_meta_';`)
 
     if (realParent) {
       imports.add(`import { ${realParent} } from './${realParent}';`);
@@ -138,74 +131,34 @@ export class ClassGenerationService {
 
   private buildNormalRef(ref: EReferenceJson, className: string) {
     const type = ref.upperBound === 1
-      ? ref.resolvedType
-      : `ModelList<${ref.resolvedType}>`;
+      ? ref.typeRef.name
+      : `ModelList<${ref.typeRef.name}>`;
     return `  @reference(${className}Refs.${ref.name})\n  declare ${ref.name}: ${type};`;
   }
 
   private buildDerivedRef(ref: EReferenceJson, className: string) {
     //right now just create a getter with right type:
     const type = ref.upperBound === 1
-      ? ref.resolvedType+(ref.lowerBound!==1?"|undefined":"")
-      : ref.resolvedType+"[]"
+      ? ref.typeRef.name+(ref.lowerBound!==1?"|undefined":"")
+      : ref.typeRef.name+"[]"
     const notImplemented = "throw new Error('Method not implemented.'); //TODO"
     return `  get ${ref.name}(): ${type} {\n\t\t${notImplemented}\n  }\n`;
   }
 
-  //fills used enums
-  private buildAttributes(cls: EClassJson, enums: EEnumJson[], usedEnums: Set<string>, types: EDataTypeJson[], usedTypes: Set<string>): string {
-    console.error('Types: ## '+types.map(t => t.name))
-
+  private buildAttributes(cls: EClassJson): string {
     return cls.attributes
-      .map(a => this.buildAttribute(a, enums, usedEnums, types, usedTypes) )
+      .map(a => this.buildAttribute(a))
       .join('\n\n');
   }
 
-  private buildAttribute(attr: EAttributeJson,  enums: EEnumJson[], usedEnums: Set<string>, eDataTypes: EDataTypeJson[], usedTypes: Set<string>): string {
-      const tsType = this.mapEcoreTypeToTs(attr);
+  private buildAttribute(attr: EAttributeJson): string {
       const optional = attr.lowerBound === 0 ? "?" : "";
       const isList =  attr.upperBound === -1 || attr.upperBound > 1
-      const typeShortcut = eDataTypes.find(t => t.name == tsType)
-      if (typeShortcut) {
-        usedTypes.add(typeShortcut.name)
-      }
-      const enumInfo = this.findEnum(tsType, enums);
-      if (enumInfo) {
-        usedEnums.add(enumInfo.name)
-      }
-      const initializer = enumInfo
-      ? this.buildEnumInitializer(attr, enumInfo, isList)
-      : this.buildPrimitiveInitializer(attr, tsType, isList);
+      const initializer = attr.typeRef.kind === 'enum'
+      ? this.buildEnumInitializer(attr, isList)
+      : this.buildPrimitiveInitializer(attr, isList);
 
-      return `  @attribute()\n  ${attr.name}${optional}: ${tsType}${initializer};`;
-  }
-
-  private mapEcoreTypeToTs(attr: EAttributeJson): string {
-    const t = attr.type;
-
-    if (t.length == 0) return "any"
-
-    if (t == "EString") return "string";
-    if (t == "EBoolean" || t == "EBooleanObject") return "boolean";
-
-    if (
-      t == "EInt" || t == "EIntegerObject" ||
-      t == "ELong" || t == "ELongObject" ||
-      t == "EShort" || t == "EShortObject" ||
-      t == "EFloat" || t == "EFloatObject" ||
-      t == "EDouble" || t == "EDoubleObject"
-    ) return "number";
-
-    if (t == "EDate") return "Date";
-    if (t == "EByteArray") return "Uint8Array";
-
-    // enum or custom datatype → short name
-    const idx = t.lastIndexOf("#//");
-    return idx >= 0 ? t.substring(idx + 3) : t;
-  }
-
-  private findEnum(typeName: string, enums: EEnumJson[]): EEnumJson | undefined {
-    return enums.find(e => e.name === typeName);
+      return `  @attribute()\n  ${attr.name}${optional}: ${attr.tsType}${initializer};`;
   }
 
   private parseMultiDefault(multiDefault: string): string[] {
@@ -217,12 +170,12 @@ export class ClassGenerationService {
 
   // --- primitive types ----
 
-  private buildPrimitiveInitializer(attr: EAttributeJson, tsType: string, isList: boolean): string {
+  private buildPrimitiveInitializer(attr: EAttributeJson, isList: boolean): string {
     if (attr.defaultValueLiteral !== undefined) {
-      return " = " + this.formatPrimitiveDefault(attr.defaultValueLiteral, tsType, isList);
+      return " = " + this.formatPrimitiveDefault(attr.defaultValueLiteral, attr.tsType, isList);
     }
     if (attr.lowerBound === 1) {
-      return " = " + this.emfPrimitiveDefault(tsType, isList);
+      return " = " + this.emfPrimitiveDefault(attr.tsType, isList);
     }
     return "";
   }
@@ -252,18 +205,18 @@ export class ClassGenerationService {
   }
 
   //---- Enum handling -----
-  private buildEnumInitializer(attr: EAttributeJson, e: EEnumJson, isList: boolean): string {
+  private buildEnumInitializer(attr: EAttributeJson, isList: boolean): string {
     if(isList) {
-      return this.buildEnumListInitializer(attr, e)
+      return this.buildEnumListInitializer(attr)
     } else {
-      return this.buildEnumSingleInitializer(attr, e)
+      return this.buildEnumSingleInitializer(attr)
     }
   }
 
-  private buildEnumListInitializer(attr: EAttributeJson, e: EEnumJson): string {
+  private buildEnumListInitializer(attr: EAttributeJson): string {
     if (attr.defaultValueLiteral !== undefined) {
       const valuesStr = this.parseMultiDefault(attr.defaultValueLiteral)
-        .map(v => this.getEnumValue(v, e))
+        .map(v => this.getEnumValue(v, attr))
         .join(", ")
       return ` = [${valuesStr}]`;
     }
@@ -273,22 +226,22 @@ export class ClassGenerationService {
     return "";
   }
 
-  private buildEnumSingleInitializer(attr: EAttributeJson, e: EEnumJson): string {
+  private buildEnumSingleInitializer(attr: EAttributeJson): string {
     if (attr.defaultValueLiteral !== undefined) {
-      return ` = ${this.getEnumValue(attr.defaultValueLiteral, e)}`;
+      return ` = ${this.getEnumValue(attr.defaultValueLiteral, attr)}`;
     }
     if (attr.lowerBound === 1) {
-      return ` = ${this.getEnumDefault(e)}`;
+      return ` = ${this.getEnumDefault(attr)}`;
     }
     return "";
   }
 
-  getEnumDefault(e: EEnumJson): string {
-    return `${e.name}.${e.literals[0]}`;
+  getEnumDefault(attr: EAttributeJson): string {
+    return `${attr.typeRef.name}.${attr.enumDefault}`;
   }
 
-  getEnumValue(value: string, e: EEnumJson): string {
-    return ` = ${e.name}.${value}`; //todo could sanitize/check
+  getEnumValue(value: string, attr: EAttributeJson): string {
+    return ` = ${attr.typeRef.name}.${value}`; //todo could sanitize/check
   }
 
   asAbstract(meta:EClassJson): string {

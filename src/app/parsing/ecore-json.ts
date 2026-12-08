@@ -1,5 +1,3 @@
-import { ClassifierRef, FeatureRef, ParseWarning } from './symbol-table';
-
 export interface EPackageJson {
   name: string;
   pascalizedName: string;
@@ -13,43 +11,62 @@ export interface EPackageJson {
 
 export interface EClassifierJson {
   name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+}
+
+/**
+ * What a TypeRefJson points at:
+ *  - class / interface / enum / dataType: classifier defined in this document
+ *  - primitive: built-in Ecore data type with a TypeScript counterpart (e.g. EString)
+ *  - external:  any other type from another resource, which is not followed
+ *  - unknown:   anything else (unresolved or missing type)
+ */
+export type TypeKind = 'class' | 'interface' | 'enum' | 'dataType' | 'primitive' | 'external' | 'unknown';
+
+/** A type used by a feature or as supertype, together with where it is defined. */
+export interface TypeRefJson {
+  name: string;
+  kind: TypeKind;
+  /**
+   * Names of the packages containing the type, outermost first, e.g. ['shop', 'types'].
+   * Empty if, and only if, the type is not defined in this document (e.g. EString).
+   */
+  pkgPath: string[];
+  /**
+   * nsURI of the package directly containing the type. Missing if pkgPath is empty,
+   * and also if that package declares no nsURI.
+   */
+  pkgUri?: string;
+  /** Resource a type from outside this document comes from, e.g. 'other.ecore'. Only set for those. */
+  resourceUri?: string;
 }
 
 export interface EClassJson extends EClassifierJson {
-  kind: 'EClass';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EClass";
 
   abstract: boolean;
   interfaceLike?: boolean;
-  superTypes: ClassifierRef[];
+  superTypeRefs: TypeRefJson[];  // local and external supertypes, in declared order
   attributes: EAttributeJson[];
   references: EReferenceJson[];
 }
 
 export interface EAttributeJson {
-  kind: 'EAttribute';
+  kind: "EAttribute";
   name: string;
-  type: string;
-  resolvedTypeRef?: ClassifierRef;
+  typeRef: TypeRefJson;
+  tsType: string;  // TypeScript type of a single value, 'any' if no type is given
+  enumDefault?: string;  // first literal of the enum, only set for enum types
   lowerBound: number;
   upperBound: number;
   defaultValueLiteral?: string;
 }
 
 export interface EReferenceJson {
-  kind: 'EReference';
+  kind: "EReference";
 
   // identity
   name: string;
-  type: string;
-  resolvedType: string;
-  resolvedTypeRef?: ClassifierRef;
+  typeRef: TypeRefJson;
 
   // cardinality
   lowerBound: number;
@@ -61,33 +78,20 @@ export interface EReferenceJson {
   transient?: boolean;
   volatile?: boolean;
   changeable?: boolean;
-  opposite?: string; // name of opposite reference, if any
   resolvedOpposite?: string;
-  resolvedOppositeRef?: FeatureRef;
   isTreeParent?: boolean; //detects opposites of trees
 }
 
+
 export interface EEnumJson extends EClassifierJson {
-  kind: 'EEnum';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EEnum";
 
   literals: string[];
 }
 
 export interface EDataTypeJson extends EClassifierJson {
-  kind: 'EDataType';
-  name: string;
-  _rawName: string;
-  _index: number;
-  _id?: string;
+  kind: "EDataType";
 
   instanceTypeName: string;
 }
 
-export interface ParseResult {
-  packages: EPackageJson[];
-  warnings: ParseWarning[];
-}

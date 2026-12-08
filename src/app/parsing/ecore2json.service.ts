@@ -1,73 +1,77 @@
 import { Injectable } from '@angular/core';
-import { EPackageJson, ParseResult } from './ecore-json';
-import { Classifier2JsonService } from './classifier2json.service';
-import { ReferenceResolvingService } from './reference-resolving.service';
-import { SymbolTable } from './symbol-table';
+import {EPackageJson} from './ecore-json';
+import {Classifier2JsonService} from './classifier2json.service';
+import {DocumentReferenceResolver, ReferenceResolvingService} from './reference-resolving.service';
 
 @Injectable({
   providedIn: 'root',
 })
 export class Ecore2JsonService {
+
   constructor(
     private classifiers2Json: Classifier2JsonService,
-    private referenceResolver: ReferenceResolvingService,
+    private referenceResolving: ReferenceResolvingService,
   ) {}
 
   parse(xml: string): EPackageJson[] {
-    return this.parseWithDiagnostics(xml).packages;
-  }
-
-  /** Returns the root packages; subpackages are nested in `subPackages`. */
-  parseWithDiagnostics(xml: string): ParseResult {
     const doc = this.parseXml(xml);
-    const table = this.referenceResolver.buildSymbolTable(doc);
-    const roots = this.referenceResolver.rootPackages(doc);
-
-    if (roots.length === 0) {
-      this.referenceResolver.addWarning(table, 'no-package', 'The document contains no EPackage.');
-    }
-    const packages = roots.map((root) => this.parsePackage(root.element, table));
-    return { packages, warnings: table.warnings };
+    const resolver = this.referenceResolving.forDocument(doc);
+    return this.findTopLevelPackages(doc.documentElement, resolver);
   }
 
-  parsePackage(root: Element, table: SymbolTable): EPackageJson {
-    const name = root.getAttribute('name') ?? '';
+  /**
+   * Collects the outermost EPackages below (and including) `el` in document
+   * order. The descent stops at each package; its eSubpackages are handled
+   * by parsePackage.
+   */
+  private findTopLevelPackages(el: Element, resolver: DocumentReferenceResolver): EPackageJson[] {
+    if (this.isEPackage(el)) {
+      return [this.parsePackage(el, resolver)];
+    }
+    return Array.from(el.children).flatMap(child => this.findTopLevelPackages(child, resolver));
+  }
+
+  private isEPackage(el: Element): boolean {
+    return el.tagName.endsWith('EPackage');
+  }
+
+  private isESubpackage(el: Element): boolean {
+    return el.tagName === 'eSubpackages';
+  }
+
+  parsePackage(root: Element, resolver: DocumentReferenceResolver): EPackageJson {
+    if (!this.isEPackage(root) && !this.isESubpackage(root)) {
+      throw new Error('Not an EPackage');
+    }
+    const name = root.getAttribute('name') ?? ''
 
     const pkg: EPackageJson = {
-      name,
+      name: name,
       pascalizedName: this.pascalCase(name),
       nsURI: root.getAttribute('nsURI') ?? '',
       nsPrefix: root.getAttribute('nsPrefix') ?? '',
       eClasses: [],
       eEnums: [],
       eDataTypes: [],
+      subPackages: [],
     };
 
-    let index = 0;
     for (const child of Array.from(root.children)) {
       if (child.tagName === 'eClassifiers') {
-        const type = this.referenceResolver.typeOf(child);
-        switch (type) {
-          case 'EClass':
-            pkg.eClasses.push(this.classifiers2Json.parseEClass(child, index, table));
-            break;
-          case 'EEnum':
-            pkg.eEnums.push(this.classifiers2Json.parseEEnum(child, index));
-            break;
-          case 'EDataType':
-            pkg.eDataTypes.push(this.classifiers2Json.parseEDataType(child, index));
-            break;
-          default:
-            this.referenceResolver.addWarning(
-              table,
-              'unknown-element-type',
-              `Skipped classifier with unsupported type '${type ?? 'none'}'`,
-              child
-            );
+        const type = child.getAttribute('xsi:type');
+
+        if (type === 'ecore:EClass') {
+          const cls = this.classifiers2Json.parseEClass(child, resolver);
+          pkg.eClasses.push(cls);
+        } else if (type === 'ecore:EEnum') {
+          const en = this.classifiers2Json.parseEEnum(child);
+          pkg.eEnums.push(en);
+        } else if (type === 'ecore:EDataType') {
+          const dt = this.classifiers2Json.parseEDataType(child);
+          pkg.eDataTypes.push(dt);
         }
-        index++;
-      } else if (child.tagName === 'eSubpackages') {
-        (pkg.subPackages ??= []).push(this.parsePackage(child, table));
+      } else if (this.isESubpackage(child)) {
+        pkg.subPackages!.push(this.parsePackage(child, resolver));
       }
     }
     return pkg;
